@@ -216,6 +216,14 @@ func (c *httpTietaClient) CheckTenantHasDevice(
 	return response.Data, nil
 }
 
+// newTietaHTTPClient applies the same timeout and bearer header to all Tieta operations.
+func newTietaHTTPClient(ctx context.Context, configSvc plugincap.ConfigService, token string) *gclient.Client {
+	client := g.Client()
+	client.SetTimeout(tietaTimeout(ctx, configSvc))
+	client.SetHeader("Authorization", tietaAuthorizationPrefix+token)
+	return client
+}
+
 // call invokes one Tieta HTTP endpoint and parses the JSON response.
 func (c *httpTietaClient) call(
 	ctx context.Context,
@@ -231,9 +239,7 @@ func (c *httpTietaClient) call(
 	}
 	requestURL := strings.TrimRight(baseURL, "/") + "/" + strings.TrimLeft(endpoint, "/")
 
-	client := g.Client()
-	client.SetTimeout(tietaTimeout(ctx, configSvc))
-	client.SetHeader("Authorization", tietaAuthorizationPrefix+token)
+	client := newTietaHTTPClient(ctx, configSvc, token)
 
 	var response *gclient.Response
 	switch method {

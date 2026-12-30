@@ -23,6 +23,77 @@ type documentationOnlyService struct {
 	mediasvc.Service
 }
 
+// TestBuildRoutingLinks checks the two credentials, JSON request and upstream
+// response schema exposed to gateway clients, including direct links without a relay.
+func TestBuildRoutingLinks(t *testing.T) {
+	document, err := Build(t.Context(), &documentationOnlyService{})
+	if err != nil {
+		t.Fatalf("build routing documentation: %v", err)
+	}
+	var (
+		operation = document.Paths["/api/v1/video/routing/links"].Post
+		bearer    = document.Components.SecuritySchemes["TietaBearerAuth"].Value
+		security  = goai.SecurityRequirements{{"InnerApiKeyAuth": {}, "TietaBearerAuth": {}}}
+	)
+	if operation == nil || !slices.Equal(operation.Tags, []string{"内部接口"}) {
+		t.Fatalf("missing internal routing POST: %#v", operation)
+	}
+	if bearer == nil || bearer.Type != "http" || bearer.Scheme != "bearer" || !reflect.DeepEqual(operation.Security, &security) {
+		t.Fatalf("routing requires both inner key and Tieta bearer: %#v %#v", bearer, operation.Security)
+	}
+	// Follow references from the operation itself, including inline request bodies.
+	resolve := func(ref *goai.SchemaRef) *goai.Schema {
+		t.Helper()
+		if ref != nil && ref.Ref != "" {
+			ref = document.Components.Schemas.Get(ref.Ref)
+		}
+		if ref == nil || ref.Value == nil {
+			t.Fatal("missing routing schema")
+		}
+		return ref.Value
+	}
+	if operation.RequestBody == nil || operation.RequestBody.Value == nil || !operation.RequestBody.Value.Required {
+		t.Fatal("routing requires a JSON body")
+	}
+	request := resolve(operation.RequestBody.Value.Content["application/json"].Schema)
+	if len(request.Properties.Map()) != 3 || len(request.Required) != 2 ||
+		!slices.Contains(request.Required, "entryNodeId") || !slices.Contains(request.Required, "sourceNodeId") {
+		t.Fatalf("expected two required nodes and optional all: %+v", request)
+	}
+	for _, name := range []string{"entryNodeId", "sourceNodeId", "all"} {
+		if resolve(request.Properties.Get(name)).Type != goai.TypeInteger {
+			t.Fatalf("%s must be an integer", name)
+		}
+	}
+	response := operation.Responses["200"].Value
+	if response == nil {
+		t.Fatal("missing routing response")
+	}
+	root := resolve(response.Content["application/json"].Schema)
+	if resolve(root.Properties.Get("code")).Type != goai.TypeInteger || resolve(root.Properties.Get("msg")).Type != goai.TypeString {
+		t.Fatal("routing must use the original Tieta envelope")
+	}
+	var (
+		data  = resolve(root.Properties.Get("data"))
+		links = resolve(data.Properties.Get("links"))
+		link  = resolve(links.Items)
+		path  = resolve(link.Properties.Get("path"))
+	)
+	if !data.Nullable || resolve(data.Properties.Get("entryNodeId")).Type != goai.TypeString || resolve(data.Properties.Get("sourceNodeId")).Type != goai.TypeString {
+		t.Fatal("data must be nullable and echoed routing node IDs must be strings")
+	}
+	if resolve(path.Items).Type != goai.TypeString || !resolve(link.Properties.Get("relayNodeId")).Nullable ||
+		resolve(link.Properties.Get("dispatchRatio")).Type != goai.TypeNumber {
+		t.Fatal("links must preserve node strings, nullable relay IDs and fractional dispatch ratios")
+	}
+	for _, schema := range []*goai.Schema{links, path} {
+		raw, err := json.Marshal(schema.Example)
+		if err != nil || schema.Type != goai.TypeArray || !strings.HasPrefix(string(raw), "[") {
+			t.Fatalf("routing arrays require JSON array examples: %s err=%v", raw, err)
+		}
+	}
+}
+
 // TestBuildInternalAllNodesSchema checks the sole complete-node entry point
 // retains API key authentication and matches the management list row contract.
 func TestBuildInternalAllNodesSchema(t *testing.T) {

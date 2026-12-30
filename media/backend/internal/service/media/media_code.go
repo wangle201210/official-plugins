@@ -77,6 +77,10 @@ var (
 	CodeMediaTietaDevicePermissionInvalid = bizerr.MustDefine("MEDIA_TIETA_DEVICE_PERMISSION_INVALID", "解析铁塔设备权限失败", gcode.CodeInternalError)
 	// CodeMediaTietaDevicePermissionDenied reports that Tieta explicitly denied device access.
 	CodeMediaTietaDevicePermissionDenied = bizerr.MustDefine("MEDIA_TIETA_DEVICE_PERMISSION_DENIED", "铁塔设备权限校验失败：{message}", gcode.CodeNotAuthorized)
+	// CodeMediaRoutingRequestInvalid reports missing or non-integer routing parameters.
+	CodeMediaRoutingRequestInvalid = bizerr.MustDefine("MEDIA_ROUTING_REQUEST_INVALID", "入口节点和取流节点必须为整数，all 只能为 0 或 1", gcode.CodeInvalidParameter)
+	// CodeMediaRoutingFailed reports transport failures without exposing credentials.
+	CodeMediaRoutingFailed = bizerr.MustDefine("MEDIA_ROUTING_FAILED", "请求铁塔路由决策失败", gcode.CodeInternalError)
 	// CodeMediaRouteDataRequired reports that route memory data is missing.
 	CodeMediaRouteDataRequired = bizerr.MustDefine("MEDIA_ROUTE_DATA_REQUIRED", "路由数据不能为空", gcode.CodeInvalidParameter)
 	// CodeMediaRouteSetFailed reports that route memory storage failed.

@@ -21,6 +21,7 @@ import (
 
 const (
 	bearerAuthSecurityName  = "BearerAuth"
+	tietaBearerSecurityName = "TietaBearerAuth"
 	innerAPIKeySecurityName = "InnerApiKeyAuth"
 	openAPIAccessMetaKey    = "access"
 	openAPIAccessPublic     = "public"
@@ -52,29 +53,33 @@ func Build(_ context.Context, mediaSvc mediasvc.Service) (*goai.OpenApiV3, error
 		return nil, err
 	}
 	applySecurity(document, innerAPIKeyRoutes)
-	applyReportPayloadSchemas(document)
+	applyJSONFieldSchemas(document)
 	return document, nil
 }
 
-// applyReportPayloadSchemas describes original reports as nullable free-form
-// objects. GoFrame otherwise restricts map[string]any values to objects, which
-// rejects the report's scalar, array and null fields in generated clients.
-func applyReportPayloadSchemas(document *goai.OpenApiV3) {
+// applyJSONFieldSchemas preserves routing array examples and nullable free-form
+// reports. GoFrame otherwise serializes JSON examples as strings and restricts
+// map[string]any values to objects.
+func applyJSONFieldSchemas(document *goai.OpenApiV3) {
 	document.Components.Schemas.Iterator(func(_ string, ref goai.SchemaRef) bool {
 		if ref.Value == nil || ref.Value.Properties == nil {
 			return true
 		}
-		payload := ref.Value.Properties.Get("report_payload")
-		if payload == nil || payload.Value == nil {
-			return true
-		}
-		payload.Value.Type = goai.TypeObject
-		payload.Value.Nullable = true
-		payload.Value.AdditionalProperties = nil
-		// GoFrame keeps map examples as strings. Embed the source JSON directly
-		// so examples match the response object without coercing numeric values.
-		if example, ok := payload.Value.Example.(string); ok {
-			payload.Value.Example = json.RawMessage(example)
+		for _, field := range []string{"links", "path", "report_payload"} {
+			property := ref.Value.Properties.Get(field)
+			if property == nil || property.Value == nil {
+				continue
+			}
+			if field == "report_payload" {
+				property.Value.Type = goai.TypeObject
+				property.Value.Nullable = true
+				property.Value.AdditionalProperties = nil
+			} else if property.Value.Type != goai.TypeArray {
+				continue
+			}
+			if example, ok := property.Value.Example.(string); ok && json.Valid([]byte(example)) {
+				property.Value.Example = json.RawMessage(example)
+			}
 		}
 		return true
 	})
@@ -99,6 +104,13 @@ func newDocument() *goai.OpenApiV3 {
 				Scheme:       "bearer",
 				BearerFormat: "JWT",
 				Description:  "LinaPro Bearer token for media management APIs.",
+			},
+		},
+		tietaBearerSecurityName: goai.SecuritySchemeRef{
+			Value: &goai.SecurityScheme{
+				Type:        "http",
+				Scheme:      "bearer",
+				Description: "铁塔视联平台令牌，用于请求上游路由决策。",
 			},
 		},
 		innerAPIKeySecurityName: goai.SecuritySchemeRef{
@@ -177,9 +189,16 @@ func applySecurity(document *goai.OpenApiV3, innerAPIKeyRoutes routeSecurityOver
 	}
 	for path, item := range document.Paths {
 		visitPathOperations(&item, func(method string, operation *goai.Operation) {
-			if operation != nil && innerAPIKeyRoutes.contains(path, method) {
-				security := goai.SecurityRequirements{{innerAPIKeySecurityName: {}}}
-				operation.Security = &security
+			if operation == nil || !innerAPIKeyRoutes.contains(path, method) {
+				return
+			}
+			// Add the inner key to each declared requirement so upstream
+			// credentials are required alongside it in the same request.
+			if operation.Security == nil || len(*operation.Security) == 0 {
+				operation.Security = &goai.SecurityRequirements{{}}
+			}
+			for _, requirement := range *operation.Security {
+				requirement[innerAPIKeySecurityName] = []string{}
 			}
 		})
 		document.Paths[path] = item

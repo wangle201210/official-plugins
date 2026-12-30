@@ -34,6 +34,20 @@
 
 插件不定义专属 Redis 配置命名空间，也不维护插件自有缓存后端。
 
+## 获取取流路由决策
+
+开放平台调用`POST /api/v1/video/routing/links`，按内部接口规则携带`X-Inner-Api-Key`，并在`Authorization`中提供铁塔的`Bearer`令牌。请求体使用`application/json`。
+
+```json
+{"entryNodeId": 4, "sourceNodeId": 12, "all": 0}
+```
+
+`entryNodeId`为入口节点，`sourceNodeId`为摄像头接入节点，均为必填整数。省略`all`或传`0`时只取当前采用的链路，传`1`时获取全部候选链路。
+
+插件把原始请求体转发至`tieta.baseUrl`下的`/open-apis/video/routing/links`，保留铁塔的响应状态和原始`JSON`。成功时`code`为`0`，网关按`data.links[].dispatchRatio`分发。直连链路的`relayNodeId`为`null`。
+
+按上游地址、令牌和请求参数隔离成功结果，缓存三分钟，命中不续期。错误响应不缓存。大响应分批缓存。缓存故障或任一分片缺失时，插件向铁塔重新获取完整响应。
+
 ## 全量节点配置查询
 
 节点管理的全部配置可通过以下内部接口读取：

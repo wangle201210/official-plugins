@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -337,6 +338,98 @@ type mediaRouteHTTPResponse struct {
 // mediaRouteConfigContent carries the plugin-scoped route-test configuration
 // into ephemeral registrar construction while each test still owns cleanup.
 var mediaRouteConfigContent atomic.Value
+
+// TestMediaOpenRoutingLinks exercises the real plugin route and a local Tieta
+// server, including byte preservation, authentication, and cache boundaries.
+func TestMediaOpenRoutingLinks(t *testing.T) {
+	const (
+		request = `{ "entryNodeId":4, "sourceNodeId":12 }`
+		success = `{ "code":0, "msg":"", "data":{"entryNodeId":"4","sourceNodeId":"12","links":[{"linkId":"DIRECT:12>4","relay":false,"path":["12","4"],"relayNodeId":null,"score":40.90,"dispatchRatio":0.0}]},"extra":9007199254740993 }` + "\n"
+		denied  = `{"code":401,"msg":"令牌失效","data":null}`
+		token   = "Bearer gateway"
+	)
+	var calls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		call := calls.Add(1)
+		if r.Method != http.MethodPost || r.URL.RequestURI() != "/open-apis/video/routing/links" ||
+			r.Header.Get(mediaInnerAPIKeyHeader) != "" || !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+			t.Errorf("unexpected upstream request: %s %s headers=%v", r.Method, r.URL, r.Header)
+		}
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read request: %v", err)
+		}
+		if call == 1 && (string(body) != request || r.Header.Get("Authorization") != token) {
+			t.Errorf("lost original request or bearer header: %s", body)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		response := success
+		switch r.Header.Get("Authorization") {
+		case "Bearer expired":
+			w.WriteHeader(http.StatusUnauthorized)
+			response = denied
+		case "Bearer rejected":
+			response = denied
+		case token, "Bearer another":
+		default:
+			t.Error("unexpected bearer token")
+		}
+		if _, err = io.WriteString(w, response); err != nil {
+			t.Errorf("write response: %v", err)
+		}
+	}))
+	t.Cleanup(upstream.Close)
+	setMediaRouteConfig(t, mediaRouteTestConfig{tietaBaseURL: upstream.URL + "/", innerAPIKey: "secret", includeInnerAPIKey: true})
+	middlewares := pluginhost.NewRouteMiddlewares(
+		mediaRouteNoOpMiddleware, mediaRouteTestResponse, mediaRouteNoOpMiddleware, mediaRouteNoOpMiddleware,
+		mediaRouteNoOpMiddleware, mediaRouteNoOpMiddleware, mediaRouteNoOpMiddleware, mediaRouteNoOpMiddleware,
+	)
+	baseURL, shutdown := startMediaRouteTestServer(t, middlewares)
+	t.Cleanup(shutdown)
+	post := func(key, auth, body string) mediaRouteHTTPResponse {
+		t.Helper()
+		return doMediaRouteRequest(t, http.MethodPost, baseURL+"/api/v1/video/routing/links", body,
+			map[string]string{mediaInnerAPIKeyHeader: key, mediaAuthorizationHeader: auth})
+	}
+
+	for _, tc := range []struct {
+		body, auth, want string
+		status           int
+		calls            int32
+	}{
+		{request, token, success, 200, 1},
+		{`{"sourceNodeId":12,"all":0,"entryNodeId":4}`, token, success, 200, 1},
+		{`{"entryNodeId":4,"sourceNodeId":12,"all":1}`, token, success, 200, 2},
+		{`{"entryNodeId":4,"sourceNodeId":13}`, token, success, 200, 3},
+		{`{"entryNodeId":0,"sourceNodeId":12}`, token, success, 200, 4},
+		{request, "Bearer another", success, 200, 5},
+		{request, "Bearer expired", denied, 401, 6},
+		{request, "Bearer expired", denied, 401, 7},
+		{request, "Bearer rejected", denied, 200, 8},
+		{request, "Bearer rejected", denied, 200, 9},
+	} {
+		got := post("secret", tc.auth, tc.body)
+		if got.status != tc.status || got.body != tc.want || calls.Load() != tc.calls {
+			t.Fatalf("request %s: status=%d body=%q upstream calls=%d, want %d", tc.body, got.status, got.body, calls.Load(), tc.calls)
+		}
+	}
+	if got := post("wrong", token, request); got.status != http.StatusUnauthorized {
+		t.Fatalf("invalid key accessed a cached result: %+v", got)
+	}
+	for _, bad := range []struct{ auth, body string }{
+		{"", request}, {"Bearer", request}, {token, `{"entryNodeId":4}`}, {token, `{"sourceNodeId":12}`},
+		{token, `{"entryNodeId":4,"sourceNodeId":12,"all":2}`},
+		{token, `{"entryNodeId":"4","sourceNodeId":12}`},
+	} {
+		got := post("secret", bad.auth, bad.body)
+		var failure struct {
+			Message string `json:"message"`
+		}
+		if err := json.Unmarshal([]byte(got.body), &failure); err != nil || failure.Message == "" || calls.Load() != 9 {
+			t.Fatalf("invalid request accepted: %+v response=%+v", bad, got)
+		}
+	}
+}
 
 // TestMediaOpenRoutesUseInnerAPIAuth verifies mediaopen routes use the HotGo-compatible inner API key gate.
 func TestMediaOpenRoutesUseInnerAPIAuth(t *testing.T) {
@@ -987,6 +1080,7 @@ func TestMediaOpenRequestDTOsDeclarePublicAccess(t *testing.T) {
 		mediaopenv1.TenantWhiteIPsByTokenReq{},
 		mediaopenv1.GetStreamAliasByAliasReq{},
 		mediaopenv1.ListAllNodesReq{},
+		mediaopenv1.RoutingLinksReq{},
 	}
 	for _, request := range requests {
 		reqType := reflect.TypeOf(request)
@@ -1625,6 +1719,7 @@ func TestMediaPluginRoutesRejectWhenBothAuthPathsFail(t *testing.T) {
 
 // mediaRouteTestConfig controls the request-time configuration used by route tests.
 type mediaRouteTestConfig struct {
+	tietaBaseURL       string
 	tietaMock          bool
 	innerAPIKey        string
 	includeInnerAPIKey bool
@@ -1640,12 +1735,15 @@ func setMediaRouteTietaMock(t *testing.T, enabled bool) {
 func setMediaRouteConfig(t *testing.T, config mediaRouteTestConfig) {
 	t.Helper()
 
+	if config.tietaBaseURL == "" {
+		config.tietaBaseURL = "http://tieta.invalid"
+	}
 	content := fmt.Sprintf(`
 tieta:
   mock: %t
-  baseUrl: "http://tieta.invalid"
+  baseUrl: %q
   timeout: "3s"
-`, config.tietaMock)
+`, config.tietaMock, config.tietaBaseURL)
 	if config.includeInnerAPIKey {
 		content += fmt.Sprintf(`
 innerapi:

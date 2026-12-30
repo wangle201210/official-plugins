@@ -34,6 +34,20 @@ Route memory reuses the host `pluginhost.HostServices.Cache()` service and keeps
 
 The plugin does not define a plugin-specific Redis configuration namespace or maintain a plugin-owned cache backend.
 
+## Stream routing decisions
+
+Call `POST /api/v1/video/routing/links` with the usual `X-Inner-Api-Key`, a Tieta `Bearer` token in `Authorization`, and an `application/json` body.
+
+```json
+{"entryNodeId": 4, "sourceNodeId": 12, "all": 0}
+```
+
+Both node IDs are required integers. `entryNodeId` identifies the entry node and `sourceNodeId` identifies the camera access node. Omit `all` or set it to `0` for active links. Set it to `1` for all candidates.
+
+The plugin forwards the original body to `/open-apis/video/routing/links` under `tieta.baseUrl` and preserves the upstream status and raw JSON. When `code` is `0`, the gateway can use `data.links[].dispatchRatio` as the dispatch weight. Direct links have a null `relayNodeId`.
+
+Successful responses are cached per upstream, token and request parameters for three minutes. Hits do not extend the lifetime. Errors are never cached. Large responses are cached in batches. If the cache is unavailable or any fragment is missing, the plugin fetches the full response from Tieta.
+
 ## Complete node configuration queries
 
 All node-management configurations are available through the internal API:

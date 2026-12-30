@@ -58,6 +58,10 @@ type Service interface {
 	AuthenticateTietaToken(ctx context.Context, token string) (*TietaUser, error)
 	// UserDeviceStrategyByToken returns the HotGo-compatible token and device strategy response.
 	UserDeviceStrategyByToken(ctx context.Context, in UserDeviceStrategyByTokenInput) (*UserDeviceStrategyByTokenOutput, error)
+	// RoutingLinks forwards a mediaopen-authorized JSON decision request under the caller's
+	// Tieta bearer token. Missing credentials, invalid bodies and transport failures return
+	// errors. Upstream errors pass through and only successes are cached per token for 3 min.
+	RoutingLinks(ctx context.Context, authorization string, body []byte) (*RoutingLinksOutput, error)
 	// SetRouteMemory stores HotGo-compatible route memory for one device channel.
 	SetRouteMemory(ctx context.Context, in RouteMemoryInput) error
 	// GetRouteMemory reads HotGo-compatible route memory for one device channel.
