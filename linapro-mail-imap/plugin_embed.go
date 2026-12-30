@@ -1,10 +1,10 @@
-// This file embeds the plugin manifest, frontend pages, and manifest resources.
+// This file embeds the backend-only plugin manifest and manifest resources.
 
 package mailimap
 
 import "embed"
 
-// EmbeddedFiles contains the plugin manifest, frontend pages, and manifest resources.
+// EmbeddedFiles contains the plugin manifest and manifest resources.
 //
-//go:embed plugin.yaml frontend manifest
+//go:embed plugin.yaml manifest
 var EmbeddedFiles embed.FS
